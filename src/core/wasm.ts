@@ -12,14 +12,17 @@ import init, {
     lngi_levels,
     lngi_step,
     milestones,
+    mixed_tbms as mixed_tbms_text,
+    omn as omn_text,
+    omega_y as omega_y_text,
     ordinal_at_value,
     ordinal_value,
     remarkable,
     search_ordinal,
-    dbms as triangular,
-    one_y,
+    dbms as dbms_text,
     parse,
     start_ms,
+    tbms as tbms_text,
     time_at_value,
     veblen_latex,
     vulcaniz as vulcaniz_seq,
@@ -49,6 +52,9 @@ export type DisplayMode =
     | 'index'
     | 'layer'
     | 'annotated'
+    | 'tbms'
+    | 'tbmsmixed'
+    | 'omn'
     | 'bocf'
     | 'veblen'
     | 'zeroy'
@@ -65,16 +71,33 @@ export const DISPLAY_MODES: { id: DisplayMode; label: string; labelZh?: string }
     { id: 'layer', label: 'BTBMS (Layer)', labelZh: '标记层级 BTBMS' },
     { id: 'index', label: 'BTBMS (Index)', labelZh: '标记父项 BTBMS' },
     { id: 'annotated', label: 'BTBMS (Annotated)', labelZh: '显示列标 BTBMS' },
+    // TBMS is the marked-level form of BTBMS: a run of equal rows becomes one
+    // exponent, so it carries the whole notation rather than a weaker one.
+    // Every exponent is evaluated; only the notation's limit stays a symbol,
+    // printed as (0)(1^Ω).
+    { id: 'tbms', label: 'TBMS', labelZh: 'TBMS' },
+    // Mixed TBMS names the exponents in BOCF where it can, so a height that
+    // would expand into rows shows up as psi(Omega) or w^… instead.
+    { id: 'tbmsmixed', label: 'Mixed TBMS', labelZh: '混合 TBMS' },
+    // ωMN is reached through the TBMS packet form. The converter is exact
+    // below `(0)(1^(2,1))`, well past SHO, so the label carries no ceiling;
+    // terms outside the domain fall back to the BTBMS form. Below
+    // `(0)(1^(2))(2)` the term is converted whole; above it only the first 35
+    // columns are, silently, which is what keeps a deep walk term inside a
+    // frame — ω-Y reads the same prefix.
+    { id: 'omn', label: 'ωMN', labelZh: 'ωMN' },
     // The conversion stops at EBO; a few stretches above it are pinned by hand
     // in the core, so the label does not claim a hard ceiling.
     { id: 'bocf', label: 'BOCF', labelZh: 'BOCF' },
     { id: 'veblen', label: 'Veblen' },
     { id: 'zeroy', label: '0-Y' },
-    // DBMS and 1-Y/ω-Y stop at SHO. The notations themselves carry on past it,
-    // but nothing here can turn a BTBMS term into them, so the labels say where
-    // the conversion ends rather than where the notation does.
-    { id: 'dbms', label: 'DBMS (before SHO)', labelZh: 'DBMS（SHO 之前）' },
-    { id: 'y1', label: '1-Y/ω-Y (before SHO)', labelZh: '1-Y/ω-Y（SHO 之前）' },
+    // DBMS is read off the ω-Y mountain, so it is complete in ω-Y; what it
+    // inherits is the BTBMS↔ω-Y range, which ends before ΩSSO.
+    { id: 'dbms', label: 'DBMS (before ΩSSO)', labelZh: 'DBMS（ΩSSO 之前）' },
+    // ω-Y through the ωMN mountain, exact below `(0)(1^(2,1))` — its limit is
+    // the sequence `1,3,4,2,5,8,10`, which stops before ΩSSO. The qualifier
+    // names that boundary, not the notation: the terms are ω-Y.
+    { id: 'y1', label: 'ω-Y (before ΩSSO)', labelZh: 'ω-Y（ΩSSO 之前）' },
     { id: 'vulcaniz', label: 'Vulcaniz' },
 ];
 
@@ -149,6 +172,14 @@ export function ordinalAtValue(value: number): string {
     return ordinal_at_value(value);
 }
 
+/** One reading of a milestone in another notation, baked at build time. */
+export interface Reading {
+    label: string;
+    /** Whether the term is LaTeX, typeset by KaTeX, or plain text. */
+    latex: boolean;
+    term: string;
+}
+
 /** One entry of the generated milestone table. */
 export interface MilestoneRow {
     ordinal: string;
@@ -156,6 +187,7 @@ export interface MilestoneRow {
     desc: string;
     value: number;
     atMs: number;
+    readings: Reading[];
 }
 
 /** The milestone table (generated at build time). */
@@ -168,11 +200,13 @@ export function milestoneRows(): MilestoneRow[] {
         desc: string;
         value: number | null;
         atMs: number | null;
+        readings: Reading[];
     }[];
     return raw.map((row) => ({
         ...row,
         value: row.value ?? Number.POSITIVE_INFINITY,
         atMs: row.atMs ?? Number.POSITIVE_INFINITY,
+        readings: row.readings ?? [],
     }));
 }
 
@@ -221,9 +255,13 @@ export function bocfLatex(plain: string): string | null {
  *
  * Past the converter's reach the exact term is unknown, but its position is
  * not: the caller prints `lower < X < upper`.
+ *
+ * `value` is the curve value the ordinal was produced from — the table is
+ * indexed by it, so the lookup is a binary search over numbers rather than a
+ * comparison of thousand-character terms.
  */
-export function bocfBounds(plain: string): [string, string] | null {
-    return (bocf_bounds(plain) as [string, string] | null) ?? null;
+export function bocfBounds(value: number, plain: string): [string, string] | null {
+    return (bocf_bounds(value, plain) as [string, string] | null) ?? null;
 }
 
 /**
@@ -246,14 +284,9 @@ export function zeroY(plain: string): string | null {
     return zero_y(plain) ?? null;
 }
 
-/** The ordinal as triangular BMS, e.g. `(0)(1,1)(2,2,2)`; `null` likewise. */
-export function dbms(plain: string): string | null {
-    return triangular(plain) ?? null;
-}
-
-/** The ordinal as a 1-Y / ω-Y sequence, or `null` once it is past SHO. */
-export function oneY(plain: string): string | null {
-    return one_y(plain) ?? null;
+/** The ordinal as DBMS, e.g. `()(,1)(,2,1)`; `null` past the ω-Y range. */
+export function dbms(plain: string, cols: number): string | null {
+    return dbms_text(plain, cols) ?? null;
 }
 
 /**
@@ -264,6 +297,39 @@ export function oneY(plain: string): string | null {
  */
 export function vulcanizText(plain: string): string | null {
     return vulcaniz_seq(plain) ?? null;
+}
+
+/**
+ * The ordinal as TBMS, e.g. `(0)(1^(0)(1))` for `(0)(1^(2))`.
+ *
+ * `cols` caps the width like the BTBMS renderer (`0` = no cap); the excess
+ * columns become an ellipsis.
+ *
+ * `null` at or above `(0)(1^(2,1))`, where the caller shows the BTBMS form.
+ */
+export function tbmsText(plain: string, cols: number): string | null {
+    return tbms_text(plain, cols) ?? null;
+}
+
+/**
+ * TBMS with the exponents BOCF can name written in BOCF.
+ *
+ * `latex` asks for the KaTeX form (`\omega^{…}`, `\psi(\Omega)`); the panel
+ * draws this one as maths, which is where those names read as exponents rather
+ * than as stray `w`s.
+ */
+export function mixedTbmsText(plain: string, cols: number, latex: boolean): string | null {
+    return mixed_tbms_text(plain, cols, latex) ?? null;
+}
+
+/** The ordinal as ωMN, e.g. `()(,,1)` for `(0)(1^(2))`. */
+export function omnText(plain: string, cols: number): string | null {
+    return omn_text(plain, cols) ?? null;
+}
+
+/** The ordinal as an ω-Y sequence, e.g. `1,3,4,2,5,8,9,12`. */
+export function omegaYText(plain: string, cols: number): string | null {
+    return omega_y_text(plain, cols) ?? null;
 }
 
 export function renderOrdinal(

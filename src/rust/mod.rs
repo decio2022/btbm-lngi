@@ -18,10 +18,16 @@ mod bocf;
 mod bocf_table;
 mod compare;
 mod convert;
+mod dbms;
 mod display;
 mod fs;
 pub mod milestones;
 mod height;
+// The ωMN / ω-Y port covers both directions of every stage, but only the
+// forward one is on screen; the inverse is what `triangular_round_trip` checks
+// the forward pass against, so it stays whole rather than being pruned.
+#[allow(dead_code)]
+mod hub;
 mod layer;
 mod lngi;
 mod notation;

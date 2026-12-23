@@ -5,11 +5,16 @@
 //! nested heights, so they only reach the fragment that has none — the strong
 //! fragment keeps its structure in the heights, and neither notation can carry
 //! it. Past that the callers fall back to the BTBMS display.
+//!
+//! TBMS (transfinite BMS) is the one notation that does carry the heights: it
+//! writes a run of `alpha` equal rows as `v^alpha`, so the height becomes an
+//! exponent. See [`tbms`].
 
 use std::cmp::Ordering;
 
+use super::bocf;
 use super::notation::Btbm;
-use super::types::{Column, Expr};
+use super::types::{Column, Entry, Expr};
 
 /// Columns of equal length, `i64` because the 0-Y counts grow past `i32`.
 type Matrix = Vec<Vec<i64>>;
@@ -377,29 +382,76 @@ pub fn zero_y(n: &Btbm, expr: &Expr) -> Option<String> {
     Some(bms_to_0y(&m))
 }
 
-/// The ordinal as triangular BMS, e.g. `(0)(1,1)(2,2,2)`.
-pub fn triangular(n: &Btbm, expr: &Expr) -> Option<String> {
-    let m = matrix(&n.convert_to_layer(expr))?;
-    if m.is_empty() {
-        return Some(String::new());
+/// The ordinal as DBMS, e.g. `()(,1)(,2,1)`.
+///
+/// DBMS is read off the ω-Y mountain, so it is complete in ω-Y; the range it
+/// inherits is the BTBMS↔ω-Y one: `None` at or above `(0)(1^(2,1))`.
+pub fn dbms(n: &Btbm, expr: &Expr, cap: Option<usize>) -> Option<String> {
+    let text = omega_y(n, expr, cap)?;
+    let (body, cut) = match text.strip_suffix('…') {
+        Some(rest) => (rest, true),
+        None => (text.as_str(), false),
+    };
+    let seq: Vec<i64> = body
+        .split(',')
+        .map(|t| t.parse().ok())
+        .collect::<Option<_>>()?;
+    let mut out = crate::dbms::from_omega_y(&seq);
+    if cut {
+        out.push('…');
     }
-    let out = bms_to_triangular(&m)?;
-    Some(render(&out))
+    Some(out)
 }
 
-/// The ordinal as a 1-Y / ω-Y sequence, e.g. `1,2,4,8`.
+/// The ordinal as a 1-Y sequence, e.g. `1,2,4,8`.
 ///
 /// The DBMS matrix is read back as an ordinary BMS matrix — ragged columns
-/// padded with zeros — and the 0-Y conversion runs on that. In this fragment
-/// 1-Y and ω-Y give the same sequence; they only diverge past SHO, where this
-/// notation stops anyway.
+/// padded with zeros — and the 0-Y conversion runs on that.
+///
+/// 1-Y and ω-Y are different systems, not two names for one. They agree up to
+/// the limit of `1,3,9,27,81,243,729,…` — two embeddings, one in each
+/// direction, prove the equality — and what a sequence above it means in the
+/// other system is not known: the first place they differ is
+/// ω-Y `1,3,10` = 1-Y `1,4`, and which BTBMS ordinal that is, is not
+/// known either. Everything this reaches is below SHO (`1,3`), so it lies
+/// in the shared part.
 pub fn one_y(n: &Btbm, expr: &Expr) -> Option<String> {
     let m = matrix(&n.convert_to_layer(expr))?;
     Some(join_values(&one_y_values(&m)?))
 }
 
-/// The ω-Y sequence behind [`one_y`], as numbers (the Vulcaniz bound needs to
-/// compare them).
+/// `(0)(1^(2))`, SHO — the suspected `PTO(Z_2)` — where the walk speeds up.
+pub(crate) fn sho() -> Expr {
+    vec![
+        Vec::new(),
+        vec![Entry {
+            value: 0,
+            height: vec![vec![Entry {
+                value: 1,
+                height: Vec::new(),
+            }]],
+        }],
+    ]
+}
+
+/// The ordinal as an ω-Y sequence, for display.
+///
+/// Below SHO the old 1-Y pass is used: it agrees with ω-Y there and costs a
+/// fraction of the exact converter, which is what keeps the panel inside a
+/// frame. From SHO on, the sequence is the exact one through the ωMN mountain;
+/// past `(0)(1^(2,1))` that declines and the caller shows the BTBMS form.
+///
+/// The exact pass cuts wide input at `(0)(1^(2))(2)`; below SHO nothing is cut,
+/// because every term there is short enough to convert whole.
+pub fn omega_y(n: &Btbm, expr: &Expr, cap: Option<usize>) -> Option<String> {
+    if n.compare(expr, &sho()) == Ordering::Less {
+        return one_y(n, expr);
+    }
+    crate::hub::omega_y(n, expr, cap)
+}
+
+/// The 1-Y/ω-Y sequence behind [`one_y`], as numbers (the Vulcaniz bound needs
+/// to compare them).
 fn one_y_values(m: &Matrix) -> Option<Vec<i64>> {
     if m.is_empty() {
         return Some(Vec::new());
@@ -501,6 +553,447 @@ pub fn vulcaniz(n: &Btbm, expr: &Expr) -> Option<String> {
     Some(pms_to_vz(&pms))
 }
 
+// ---------------------------------------------------------------------------
+// BTBMS → TBMS
+// ---------------------------------------------------------------------------
+
+/// One row of an expression with the numbers as the display prints them
+/// (`value + 1`), so that the shifts below read the way the notation is
+/// written. An empty column stays empty and prints as `(0)`.
+#[derive(Clone)]
+struct Node {
+    value: i64,
+    height: Ast,
+}
+
+type Ast = Vec<Vec<Node>>;
+
+fn ast(expr: &[Column]) -> Ast {
+    expr.iter()
+        .map(|col| {
+            col.iter()
+                .map(|entry| Node {
+                    value: entry.value + 1,
+                    height: ast(&entry.height),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// `(0)(1^(2,1))`, the notation's limit and the first term TBMS does not
+/// cover: past it the panel falls back to the ordinary BTBMS form.
+fn tbms_ceiling() -> Expr {
+    let row = Entry {
+        value: 0,
+        height: Vec::new(),
+    };
+    vec![
+        Vec::new(),
+        vec![Entry {
+            value: 0,
+            height: vec![vec![
+                Entry {
+                    value: 1,
+                    height: Vec::new(),
+                },
+                row,
+            ]],
+        }],
+    ]
+}
+
+/// The ordinal as TBMS, e.g. `(0)(1^(0)(1))` for `(0)(1^(2))`.
+///
+/// A row `v^(H)` becomes `v^(omega^norm(H))`, where `norm` lowers the height's
+/// first row to 0. The exponent itself is [`omega_pow`], so the translation
+/// never has to leave `omega^X` unevaluated. The rows of one column add up, so
+/// a column whose first row carries a height contributes one `omega^` per row.
+///
+/// `(2,1)`, the notation's limit, has no exponent below `Omega`; it prints as
+/// `(0)(1^Omega)`, the one case that stays a symbol.
+///
+/// `cap` keeps at most that many columns, the rest becoming an ellipsis — the
+/// same display-only cut the BTBMS renderer makes.
+pub fn tbms(n: &Btbm, expr: &Expr, cap: Option<usize>) -> Option<String> {
+    if n.compare(expr, &tbms_ceiling()) != Ordering::Less {
+        return None;
+    }
+    let (expr, truncated) = cut(expr, cap);
+    Some(finish(translate(&ast(expr), false), truncated))
+}
+
+/// The prefix `cap` allows, and whether anything was dropped.
+fn cut(expr: &Expr, cap: Option<usize>) -> (&[Column], bool) {
+    match cap {
+        Some(c) if expr.len() > c => (&expr[..c], true),
+        _ => (expr, false),
+    }
+}
+
+fn finish(text: String, truncated: bool) -> String {
+    if truncated {
+        text + "…"
+    } else {
+        text
+    }
+}
+
+fn translate(ast: &Ast, latex: bool) -> String {
+    let f = |h: &Ast| exponent(h, latex);
+    let sum = |rows: &[Node]| summed(rows, latex);
+    column_loop(ast, &f, &sum, latex)
+}
+
+/// The rows' own `omega^` terms, joined: `omega^a + omega^b` is written by
+/// putting the two next to each other, so the sum needs no work of its own.
+fn summed(rows: &[Node], latex: bool) -> String {
+    rows.iter()
+        .map(|row| exponent(&row.height, latex))
+        .collect()
+}
+
+/// `f` rewrites one height; `sum` rewrites the whole exponent of a column
+/// whose first row carries one, which is the sum of its rows' exponents.
+///
+/// In LaTeX form a superscript is a `^{...}` group, which is what KaTeX needs;
+/// in plain form it stays `^(...)`, the notation's own shape.
+fn column_loop(
+    ast: &Ast,
+    f: &dyn Fn(&Ast) -> String,
+    sum: &dyn Fn(&[Node]) -> String,
+    latex: bool,
+) -> String {
+    ast.iter().map(|col| column(col, f, sum, latex)).collect()
+}
+
+/// A whole column `(v^H)`: the superscript group is the column's exponent.
+fn sup(value: i64, height: String, latex: bool) -> String {
+    if latex {
+        format!("({}^{{{}}})", value, height)
+    } else {
+        format!("({}^{})", value, height)
+    }
+}
+
+/// One row `v^H` inside a multi-row column, where the parentheses are the
+/// column's rather than the row's.
+fn row_sup(value: i64, height: String, latex: bool) -> String {
+    if latex {
+        format!("{}^{{{}}}", value, height)
+    } else {
+        format!("{}^{}", value, height)
+    }
+}
+
+fn column(
+    col: &[Node],
+    f: &dyn Fn(&Ast) -> String,
+    sum: &dyn Fn(&[Node]) -> String,
+    latex: bool,
+) -> String {
+    if col.is_empty() {
+        return "(0)".to_string();
+    }
+    if col.len() == 1 {
+        let row = &col[0];
+        return if row.height.is_empty() {
+            format!("({})", row.value)
+        } else {
+            sup(row.value, f(&row.height), latex)
+        };
+    }
+    if col[0].height.is_empty() {
+        // The first row is plain, so the rows stay rows.
+        let rows: Vec<String> = col
+            .iter()
+            .map(|row| {
+                if row.height.is_empty() {
+                    row.value.to_string()
+                } else {
+                    row_sup(row.value, f(&row.height), latex)
+                }
+            })
+            .collect();
+        return format!("({})", rows.join(","));
+    }
+    // The first row carries a height: the whole column collapses into it, and
+    // the rows add up.
+    sup(col[0].value, sum(col), latex)
+}
+
+/// `omega^norm(height)`, or `(0)` for the empty height (one row).
+///
+/// The height normalises to a term, [`omega_pow`] raises it, and the result
+/// goes through the same rewrite — the exponent is always evaluated.
+fn exponent(height: &Ast, latex: bool) -> String {
+    if height.is_empty() {
+        return "(0)".to_string();
+    }
+    if is_limit_height(height) {
+        return if latex {
+            "\\Omega".to_string()
+        } else {
+            "Ω".to_string()
+        };
+    }
+    let normal = normalise(height);
+    translate(&ast(&omega_pow(&to_expr(&normal))), latex)
+}
+
+/// `(2,1)`: the height of the notation's limit, whose exponent is `Omega`.
+fn is_limit_height(height: &Ast) -> bool {
+    height.len() == 1
+        && height[0].len() == 2
+        && height[0][0].value == 2
+        && height[0][0].height.is_empty()
+        && height[0][1].value == 1
+        && height[0][1].height.is_empty()
+}
+
+/// Lower every column's first row by the first column's, so the height starts
+/// at 0 and reads as a PrSS expression.
+fn normalise(height: &Ast) -> Ast {
+    let base = height[0].first().map_or(0, |row| row.value);
+    height
+        .iter()
+        .map(|col| {
+            col.iter()
+                .enumerate()
+                .map(|(i, row)| Node {
+                    value: if i == 0 { row.value - base } else { row.value },
+                    height: row.height.clone(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Mixed TBMS
+// ---------------------------------------------------------------------------
+
+/// The top of the range where BOCF is worth trying: `(0)(1,1,1)`.
+fn bocf_ceiling() -> Expr {
+    let row = Entry {
+        value: 0,
+        height: Vec::new(),
+    };
+    vec![Vec::new(), vec![row.clone(), row.clone(), row]]
+}
+
+/// TBMS, but every exponent BOCF can name is written as BOCF.
+///
+/// The whole term is tried first; past `(0)(1,1,1)` that is not worth doing,
+/// so from there on only the exponents go through BOCF. An exponent is
+/// `omega ^ norm(H)`, computed by BOCF's own `omega ^` (`exp_term`) rather
+/// than by expanding it back into rows, so a height that TBMS would have to
+/// spell out in rows is still named here — as long as it is itself below
+/// `(0)(1,1,1)`.
+///
+/// `cap` cuts the matrix columns the way it does in [`tbms`], but only in that
+/// second case: a BOCF term's columns are not the matrix's, so cutting the
+/// input would name a different ordinal rather than a prefix of this one.
+pub fn mixed_tbms(n: &Btbm, expr: &Expr, cap: Option<usize>, latex: bool) -> Option<String> {
+    if n.compare(expr, &tbms_ceiling()) != Ordering::Less {
+        return None;
+    }
+    if let Some(text) = whole_bocf(n, expr, latex) {
+        return Some(text);
+    }
+    let (expr, truncated) = cut(expr, cap);
+    let text = mixed_loop(n, &ast(expr), latex);
+    Some(if latex {
+        if truncated { text + "\\ldots" } else { text }
+    } else {
+        finish(text, truncated)
+    })
+}
+
+/// The term in BOCF, when the whole thing is small enough for that to be
+/// worth doing.
+fn whole_bocf(n: &Btbm, expr: &Expr, latex: bool) -> Option<String> {
+    if n.compare(expr, &bocf_ceiling()) == Ordering::Less {
+        if latex {
+            bocf::bocf_latex(n, expr)
+        } else {
+            bocf::bocf_ascii(n, expr)
+        }
+    } else {
+        None
+    }
+}
+
+fn mixed_loop(n: &Btbm, ast: &Ast, latex: bool) -> String {
+    column_loop(
+        ast,
+        &|h| exponent_mixed(n, h, latex),
+        &|rows| sum_mixed(n, rows, latex),
+        latex,
+    )
+}
+
+fn exponent_mixed(n: &Btbm, height: &Ast, latex: bool) -> String {
+    if height.is_empty() || is_limit_height(height) {
+        return exponent(height, latex);
+    }
+    let normal = normalise(height);
+    let term = to_expr(&normal);
+    if n.compare(&term, &bocf_ceiling()) == Ordering::Less {
+        let named = if latex {
+            bocf::omega_pow_latex(n, &term)
+        } else {
+            bocf::omega_pow_ascii(n, &term)
+        };
+        if let Some(text) = named {
+            return text;
+        }
+    }
+    mixed_loop(n, &ast(&omega_pow(&term)), latex)
+}
+
+/// The exponent of a column whose first row carries a height: the rows' own
+/// exponents, added up into one term so that BOCF names the sum as a whole
+/// (`w+3`) instead of only its first row.
+fn sum_mixed(n: &Btbm, rows: &[Node], latex: bool) -> String {
+    let mut total: Expr = Vec::new();
+    for row in rows {
+        if row.height.is_empty() {
+            // `omega^0 = 1`, the empty column.
+            total.push(Vec::new());
+            continue;
+        }
+        if is_limit_height(&row.height) {
+            // `omega^Omega` has no expression to add up; keep the rows' forms.
+            return summed(rows, latex);
+        }
+        total.extend(omega_pow(&to_expr(&normalise(&row.height))));
+    }
+    if n.compare(&total, &bocf_ceiling()) == Ordering::Less {
+        let named = if latex {
+            bocf::bocf_latex(n, &total)
+        } else {
+            bocf::bocf_ascii(n, &total)
+        };
+        if let Some(text) = named {
+            return text;
+        }
+    }
+    mixed_loop(n, &ast(&total), latex)
+}
+
+/// Back to the crate's expression, where `(0)` is the empty column.
+fn to_expr(ast: &Ast) -> Expr {
+    ast.iter()
+        .map(|col| {
+            if col.len() == 1 && col[0].value == 0 && col[0].height.is_empty() {
+                Vec::new()
+            } else {
+                col.iter()
+                    .map(|row| Entry {
+                        value: row.value - 1,
+                        height: to_expr(&row.height),
+                    })
+                    .collect()
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// omega ^ X
+// ---------------------------------------------------------------------------
+
+/// A `(1)` column: the marker the segment rule splits at.
+fn is_one(col: &Column) -> bool {
+    col.len() == 1 && col[0].value == 0 && col[0].height.is_empty()
+}
+
+/// Raise every column's first row by one.
+///
+/// A row that carries a height keeps it and a new first row goes in front, so
+/// `(2^ω)` becomes `(3,2^ω)` rather than `(3^ω)`: the height counts rows, and
+/// one more row does not change the count.
+fn shift_first_row(expr: &[Column]) -> Expr {
+    expr.iter()
+        .map(|col| {
+            if col.is_empty() {
+                return vec![Entry {
+                    value: 0,
+                    height: Vec::new(),
+                }];
+            }
+            let mut out = col.clone();
+            if out[0].height.is_empty() {
+                out[0].value += 1;
+            } else {
+                let value = out[0].value + 1;
+                out.insert(
+                    0,
+                    Entry {
+                        value,
+                        height: Vec::new(),
+                    },
+                );
+            }
+            out
+        })
+        .collect()
+}
+
+/// `omega ^ T(expr)` as an expression.
+///
+/// Write `A` for the argument, `A+1` for the shift below, and split `A` at the
+/// second `(0)`: `R` runs from it to the end, `Q` is the first `(1)` before it
+/// (the whole expression is searched when there is no second `(0)`), and `P` is
+/// the prefix left over. Then
+///
+/// ```text
+/// F(A) = (0)            A empty
+///        (0) ++ A+1     P = (0)
+///        P ++ A+1       Q present
+///        P ++ R+1       Q absent
+/// ```
+///
+/// and `|F(A)| = omega^|A|` — proved for BM4, and the same identity is taken
+/// for the transfinite variants, which is why BTBMS and TBMS share it. The
+/// `Q`-absent case returns `P` unchanged when `R` is empty as well, which is
+/// what makes `omega^eps_0 = eps_0` come out as `(0)(1,1) -> (0)(1,1)`.
+pub fn omega_pow(expr: &Expr) -> Expr {
+    if expr.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut zeros = 0;
+    let mut third = expr.len();
+    for (i, col) in expr.iter().enumerate() {
+        if col.is_empty() {
+            zeros += 1;
+            if zeros == 2 {
+                third = i;
+                break;
+            }
+        }
+    }
+    let second = (0..third).find(|&i| is_one(&expr[i]));
+    let first = &expr[..second.unwrap_or(third)];
+
+    if first.len() == 1 && first[0].is_empty() {
+        let mut out = vec![Vec::new()];
+        out.extend(shift_first_row(expr));
+        return out;
+    }
+    let mut out: Vec<Column> = first.to_vec();
+    match second {
+        Some(k) => {
+            out.extend(shift_first_row(first));
+            out.extend(shift_first_row(&expr[k..third]));
+            out.extend(shift_first_row(&expr[third..]));
+        }
+        None => out.extend(shift_first_row(&expr[third..])),
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,24 +1025,6 @@ mod tests {
         }
     }
 
-    /// The ragged matrix, trailing padding trimmed.
-    #[test]
-    fn triangular_form() {
-        let n = Btbm::new();
-        let cases = [
-            ("(0)", "(0)"),
-            ("(0)(1)", "(0)(1)"),
-            ("(0)(1,1)", "(0)(1)(2,1)"),
-            ("(0)(1,1)(2,1)", "(0)(1)(2,1)(3,1)"),
-            ("(0)(1,1,1)", "(0)(1)(2,1)(3,2,1)"),
-            ("(0)(1,1,1)(2,2)", "(0)(1)(2,1)(3,2,1)(4,3)"),
-            ("(0)(1,1,1,1)", "(0)(1)(2,1)(3,2,1)(4,3,2,1)"),
-        ];
-        for (src, want) in cases {
-            assert_eq!(triangular(&n, &term(&n, src)).as_deref(), Some(want), "{src}");
-        }
-    }
-
     /// 1-Y: the DBMS matrix read back as BMS, then the 0-Y pass.
     #[test]
     fn one_y_sequence() {
@@ -567,6 +1042,35 @@ mod tests {
         for (src, want) in cases {
             assert_eq!(one_y(&n, &term(&n, src)).as_deref(), Some(want), "{src}");
         }
+    }
+
+    /// The two passes must name the same sequence below SHO, or the panel
+    /// would jump when it switches between them.
+    #[test]
+    fn one_y_agrees_with_omega_y_below_sho() {
+        let n = Btbm::new();
+        let root = term(&n, "(0)(1^(2))");
+        let mut frontier: Vec<Expr> = (0..=3).map(|i| n.fs(&root, i)).collect();
+        let mut checked = 0;
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for e in &frontier {
+                if n.compare(e, &sho()) != Ordering::Less {
+                    continue;
+                }
+                let old = one_y(&n, e);
+                let exact = crate::hub::omega_y(&n, e, None);
+                assert_eq!(old, exact, "{}", n.display(e, crate::DisplayType::Plain));
+                checked += 1;
+                if n.is_limit(e) {
+                    for i in 0..=3 {
+                        next.push(n.fs(e, i));
+                    }
+                }
+            }
+            frontier = next;
+        }
+        assert!(checked >= 10, "only {checked} terms");
     }
 
     /// Vulcaniz: the reference's PMS pass, then the parent-chain heights.
@@ -597,7 +1101,154 @@ mod tests {
         assert_eq!(vulcaniz(&n, &term(&n, "(0)(1^(2))")), None);
     }
 
-    /// All three run per frame, so they have to stay well under a frame budget.
+    /// `#+1` follows the transfinite reading: a row without a height goes up
+    /// by one, a row with a height gets a new first row in front of it and
+    /// keeps the height (`alpha - 1 = alpha`).
+    #[test]
+    fn shift_first_row_matches_the_tbms_examples() {
+        let row = |value: i64| Entry {
+            value,
+            height: Vec::new(),
+        };
+        // The height `(1)`, i.e. omega.
+        let omega = vec![vec![row(0)]];
+
+        // (1,1,1) -> (2,1,1)
+        let plain = vec![row(0), row(0), row(0)];
+        let out = shift_first_row(&[plain]);
+        assert_eq!(
+            out[0].iter().map(|e| e.value).collect::<Vec<_>>(),
+            [1, 0, 0]
+        );
+
+        // (2^omega) -> (3,2^omega)
+        let tall = vec![Entry {
+            value: 1,
+            height: omega.clone(),
+        }];
+        let out = shift_first_row(&[tall]);
+        assert_eq!(out[0].len(), 2);
+        assert_eq!(out[0][0].value, 2);
+        assert_eq!(out[0][1].value, 1);
+        assert_eq!(out[0][1].height, omega);
+
+        // (4,3^omega) -> (5,3^omega)
+        let mixed = vec![
+            row(3),
+            Entry {
+                value: 2,
+                height: omega.clone(),
+            },
+        ];
+        let out = shift_first_row(&[mixed]);
+        assert_eq!(out[0].len(), 2);
+        assert_eq!(out[0][0].value, 4);
+        assert_eq!(out[0][1].value, 2);
+        assert_eq!(out[0][1].height, omega);
+    }
+
+    /// BTBMS → TBMS: a height becomes `omega^` of its normalised form, and the
+    /// rows of one column add up.
+    #[test]
+    fn tbms_form() {
+        let n = Btbm::new();
+        let cases = [
+            ("(0)", "(0)"),
+            ("(0)(1)", "(0)(1)"),
+            ("(0)(1,1)", "(0)(1,1)"),
+            ("(0)(1^(2))", "(0)(1^(0)(1))"),
+            ("(0)(1^(2))(1^(2))", "(0)(1^(0)(1))(1^(0)(1))"),
+            ("(0)(1^(2))(2,1^(3))", "(0)(1^(0)(1))(2,1^(0)(1))"),
+            ("(0)(1^(2))(2^(3))", "(0)(1^(0)(1))(2^(0)(1))"),
+            ("(0)(1^(2),1)", "(0)(1^(0)(1)(0))"),
+            ("(0)(1^(2),1,1)", "(0)(1^(0)(1)(0)(0))"),
+            ("(0)(1^(2),1^(2))", "(0)(1^(0)(1)(0)(1))"),
+            ("(0)(1^(2)(2))", "(0)(1^(0)(1)(1))"),
+            ("(0)(1^(2)(3))", "(0)(1^(0)(1)(2))"),
+        ];
+        for (src, want) in cases {
+            assert_eq!(
+                tbms(&n, &term(&n, src), None).as_deref(),
+                Some(want),
+                "{src}"
+            );
+        }
+    }
+
+    /// A height with a two-row column needs real ordinal exponentiation, which
+    /// the `omega^` above computes; the notation's own limit `(2,1)` is the
+    /// first term TBMS declines, so it falls back to the BTBMS form.
+    #[test]
+    fn tbms_past_the_two_row_height() {
+        let n = Btbm::new();
+        assert_eq!(
+            tbms(&n, &term(&n, "(0)(1^(2)(3,1))"), None).as_deref(),
+            Some("(0)(1^(0)(1,1))")
+        );
+        assert_eq!(
+            tbms(&n, &term(&n, "(0)(1^(2)(3,1)(2))"), None).as_deref(),
+            Some("(0)(1^(0)(1,1)(1))")
+        );
+        assert_eq!(tbms(&n, &term(&n, "(0)(1^(2,1))"), None), None);
+    }
+
+    /// The cap cuts matrix columns, so it never touches a BOCF term: a BOCF
+    /// term's columns are not the matrix's, and a prefix of the input names a
+    /// different ordinal rather than a prefix of this one.
+    #[test]
+    fn tbms_cap_cuts_the_matrix_only() {
+        let n = Btbm::new();
+        let wide = term(&n, "(0)(1)(1)(1)(1)(1)");
+        assert_eq!(
+            tbms(&n, &wide, None).as_deref(),
+            Some("(0)(1)(1)(1)(1)(1)")
+        );
+        assert_eq!(tbms(&n, &wide, Some(2)).as_deref(), Some("(0)(1)…"));
+        // Below the BOCF ceiling, so the whole term is one short BOCF term.
+        assert_eq!(mixed_tbms(&n, &wide, Some(2), false).as_deref(), Some("w^5"));
+    }
+
+    /// `omega^` against BOCF's own `omega ^` (`exp_term`) on every branch of
+    /// the split: `P = (0)`, `Q` present, and `Q` absent with and without `R`.
+    #[test]
+    fn omega_pow_matches_bocf() {
+        let n = Btbm::new();
+        let cases = [
+            "(0)",
+            "(0)(0)",
+            "(0)(0)(0)",
+            "(0)(1)",
+            "(0)(1)(1)",
+            "(0)(1)(2)",
+            "(0)(1)(0)(1)",
+            "(0)(1,1)",
+            "(0)(1,1)(1)",
+            "(0)(1,1)(1,1)",
+            "(0)(1,1)(0)",
+            "(0)(1,1)(0)(1)",
+            "(0)(1,1,1)(0)",
+        ];
+        let mut checked = 0;
+        for src in cases {
+            let e = term(&n, src);
+            // Both sides are the same ordinal written two ways, so one side
+            // declining to convert says nothing about the other.
+            let (Some(want), Some(got)) = (
+                bocf::omega_pow_ascii(&n, &e),
+                bocf::bocf_ascii(&n, &omega_pow(&e)),
+            ) else {
+                continue;
+            };
+            assert_eq!(got, want, "{src}");
+            checked += 1;
+        }
+        // The list is chosen inside BOCF's range; if a change makes them all
+        // skip, the test would otherwise pass without checking anything.
+        assert!(checked >= cases.len() - 1, "only {checked} checked");
+    }
+
+    /// All of them run per frame, so they have to stay well under a frame
+    /// budget.
     #[test]
     fn conversions_stay_cheap() {
         use crate::Lngi;
@@ -613,21 +1264,23 @@ mod tests {
             // Best of three: a single sample can be stretched by another test
             // thread, which says nothing about the conversion's own cost.
             let mut best = f64::INFINITY;
-            let (mut a, mut b, mut c) = (None, None, None);
+            let (mut a, mut c, mut d, mut f) = (None, None, String::new(), String::new());
             for _ in 0..3 {
                 let start = Instant::now();
                 a = zero_y(&n, &e);
-                b = triangular(&n, &e);
                 c = one_y(&n, &e);
+                d = tbms(&n, &e, None).unwrap_or_default();
+                f = mixed_tbms(&n, &e, None, false).unwrap_or_default();
                 best = best.min(start.elapsed().as_secs_f64());
             }
             worst = worst.max(best * 1e3);
             longest = longest
                 .max(a.map_or(0, |s| s.len()))
-                .max(b.map_or(0, |s| s.len()))
-                .max(c.map_or(0, |s| s.len()));
+                .max(c.map_or(0, |s| s.len()))
+                .max(d.len())
+                .max(f.len());
         }
-        // All three are linear in the matrix; a frame is 16 ms.
+        // All of them are linear in the matrix; a frame is 16 ms.
         let budget = if cfg!(debug_assertions) { 250.0 } else { 8.0 };
         assert!(worst < budget, "worst conversion was {worst:.1} ms");
         assert!(longest > 0);
@@ -641,7 +1294,6 @@ mod tests {
         for src in ["(0)(1^(2))", "(0)(1^(2))(1)"] {
             let e = term(&n, src);
             assert_eq!(zero_y(&n, &e), None, "{src}");
-            assert_eq!(triangular(&n, &e), None, "{src}");
             assert_eq!(one_y(&n, &e), None, "{src}");
         }
     }

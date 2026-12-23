@@ -1,25 +1,20 @@
 <script setup lang="ts" vapor>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import katex from 'katex';
+import { ZERO_TEXT, readingHtml } from './core/render';
+import HtmlBlock from './components/HtmlBlock.vue';
+import OrdinalBox from './components/OrdinalBox.vue';
 import {
     DISPLAY_MODES,
     START_MS,
-    bocfBounds,
-    bocfLatex,
     lngiLevels,
     lngiStep,
     milestoneRows,
-    dbms,
     type MilestoneRow,
-    oneY,
     ordinalAtValue,
     remarkableValue,
     renderOrdinal,
     searchOrdinal,
     timeAtValue,
-    veblenLatex,
-    vulcanizText,
-    zeroY,
     type DisplayMode,
 } from './core/wasm';
 import {
@@ -50,165 +45,44 @@ const step = computed(() => lngiStep(clock.elapsedMs.value));
 const maxColumns = computed(() => Math.max(0, Math.floor(settings.maxColumns.value) || 0));
 
 /**
- * Rendered output, produced on demand.
+ * The typography the ordinal boxes draw with.
  *
- * Only the modes actually on screen are rendered — the hero's mode plus every
- * panel's mode — so an unused structure costs nothing. Computation happened
- * once in `step`; this is purely the rendering step.
- *
- * `renderOrdinal`'s third argument selects LaTeX instead of HTML. It is `false`
- * on purpose: these ordinals are brackets, digits and superscripts, which the
- * HTML form renders fine and about 2.5x faster. (KaTeX is still a dependency —
- * should a future notation actually need real math typesetting, pass `true`
- * here and pipe the result through `katex.renderToString`.)
+ * It is passed down as a string so a painter only re-reads the computed style
+ * when the font actually changes, instead of on every frame.
  */
+const styleKey = computed(() => `${settings.fontFamily.value}|${settings.fontSize.value}`);
+
+/** Progress through the current level, for the bar under the hero. */
+const main = computed(() => ({ percent: step.value.percent }));
+
 /**
- * The converted notations, typeset by KaTeX. Each one is a rewrite of the
- * BTBMS term into a weaker system, so each has a ceiling: Veblen stops at the
- * Bachmann–Howard ordinal, BOCF at the collapse limit. The fallback chain runs
- * BTBMS → BOCF → Veblen, so a term past a notation's reach is shown in the next
- * one down, and past BOCF's reach it is shown as ordinary BTBMS — unless it
- * sits between two pinned points, in which case it is printed between the two
- * BOCF terms that bound it, with `X` standing in for the ordinal.
+ * Copy the ordinal as the core spells it, not as it is drawn.
  *
- * KaTeX is expensive, so it is used *only* for the converted term: those are
- * short (a hundred characters at most, capped in the core) and exist only at
- * the start of the timeline. The fallback never goes through KaTeX — doing that
- * for a long ordinal is what once dropped this app from 40 tps to 14.
- *
- * One slot per mode is enough: the ordinal changes every frame, so a wider
- * cache would never be hit, but two panels may show two different modes.
+ * The drawn form depends on the panel's notation; the plain form is the one
+ * that can be pasted back into the search field or another implementation.
  */
-const mathMemo = new Map<DisplayMode, { plain: string; html: string }>();
+const copiedId = ref<string | null>(null);
+let copyTimer: number | undefined;
 
-function renderConverted(plain: string, mode: DisplayMode, cols: number): string {
-    const hit = mathMemo.get(mode);
-    if (hit && hit.plain === plain) return hit.html;
-
-    const latex =
-        mode === 'veblen' ? (veblenLatex(plain) ?? bocfLatex(plain)) : bocfLatex(plain);
-    const html =
-        latex === null
-            ? renderPinned(plain, cols)
-            : katex.renderToString(latex, { output: 'html', throwOnError: false, strict: false });
-    mathMemo.set(mode, { plain, html });
-    return html;
+async function copyOrdinal(id: string): Promise<void> {
+    const text = step.value.ordinal;
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch {
+        // `clipboard` needs a secure context; the dev server is not always one.
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+    }
+    copiedId.value = id;
+    clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => (copiedId.value = null), 1200);
 }
-
-/**
- * KaTeX output for the hand-written bounds, keyed by the LaTeX itself.
- *
- * Unlike a converted term, a bound is one of a handful of constant strings, so
- * this cache stays small; without it every frame past the converter's reach
- * would typeset the same two symbols again.
- */
-const boundHtml = new Map<string, string>();
-
-function katexBound(latex: string): string {
-    let html = boundHtml.get(latex);
-    if (html === undefined) {
-        html = katex.renderToString(latex, {
-            output: 'html',
-            throwOnError: false,
-            strict: false,
-        });
-        boundHtml.set(latex, html);
-    }
-    return html;
-}
-
-/**
- * Past the converter's reach a few ordinals are pinned by hand. One that falls
- * between two of them is shown as `lower < X < upper`: the exact term is
- * unknown, but its position is not. The matrix itself would be far wider than
- * the two bounds around it, so `X` stands in for it — boxed, which is the usual
- * mark for a value that is known only to be in this range.
- */
-function renderPinned(plain: string, cols: number): string {
-    const bounds = bocfBounds(plain);
-    if (!bounds) return renderOrdinal(plain, 'index', false, cols);
-    return `<span class="pinned-reading">${katexBound(`{${bounds[0]}} < \\boxed{X} < {${bounds[1]}}`)}</span>`;
-}
-
-/**
- * Before the start the walk sits on the empty matrix. The OCF forms print the
- * zero; the matrix-shaped notations show the empty-set sign instead, which is
- * what an empty matrix is — and is not a dash, which would read as "unknown".
- */
-const EMPTY_HTML = '<span class="empty-ordinal">∅</span>';
-const ZERO_HTML = katex.renderToString('0', {
-    output: 'html',
-    throwOnError: false,
-    strict: false,
-});
-const ZERO_TEXT = '0';
-
-/**
- * Every mode is a rewrite of the same term, and every rewrite has a ceiling.
- * Past it the BTBMS form is shown instead of a wrong answer.
- */
-function renderMode(mode: DisplayMode, plain: string, cols: number): string {
-    switch (mode) {
-        case 'bocf':
-        case 'veblen':
-            return renderConverted(plain, mode, cols);
-        case 'zeroy':
-            return zeroY(plain) ?? renderOrdinal(plain, 'index', false, cols);
-        case 'dbms':
-            return dbms(plain) ?? renderOrdinal(plain, 'index', false, cols);
-        case 'y1':
-            return oneY(plain) ?? renderOrdinal(plain, 'index', false, cols);
-        case 'vulcaniz':
-            return vulcanizText(plain) ?? renderOrdinal(plain, 'index', false, cols);
-        default:
-            return renderOrdinal(plain, mode, false, cols);
-    }
-}
-
-const htmlByMode = computed<Record<DisplayMode, string>>(() => {
-    if (!started.value) {
-        return {
-            index: EMPTY_HTML,
-            layer: EMPTY_HTML,
-            annotated: EMPTY_HTML,
-            bocf: ZERO_HTML,
-            veblen: ZERO_HTML,
-            zeroy: EMPTY_HTML,
-            dbms: EMPTY_HTML,
-            y1: EMPTY_HTML,
-            vulcaniz: EMPTY_HTML,
-        };
-    }
-
-    const out: Record<DisplayMode, string> = {
-        index: '',
-        layer: '',
-        annotated: '',
-        bocf: '',
-        veblen: '',
-        zeroy: '',
-        dbms: '',
-        y1: '',
-        vulcaniz: '',
-    };
-    const plain = step.value.ordinal;
-    const cols = maxColumns.value;
-
-    const needed = new Set<DisplayMode>([heroMode.value]);
-    for (const panel of settings.panels.value) {
-        if (!panel.collapsed) needed.add(panel.mode);
-    }
-
-    for (const mode of needed) {
-        out[mode] = renderMode(mode, plain, cols);
-    }
-    return out;
-});
-
-const main = computed(() => ({
-    html: htmlByMode.value[heroMode.value],
-    percent: step.value.percent,
-}));
 
 /**
  * Level bars: one row per level the walk is currently nested in, outermost
@@ -228,7 +102,6 @@ interface LevelBar {
      * which at speed is the only thing you ever see.
      */
     key: string;
-    html: string;
     percent: number;
     /** Elapsed milliseconds at which the level completes. */
     atMs: number;
@@ -269,12 +142,22 @@ const levelBarHtml = new Map<string, string>();
 const LEVEL_BAR_INTERVAL = 50;
 let levelBarStamp = 0;
 
+/**
+ * The level's term in the hero's current structure.
+ *
+ * The stack belongs to the hero, so it has to follow the same mode: switching
+ * the hero between Layer, Index and Annotated switches these labels too.
+ * Reading the mode here (rather than when the rows are built) is also what
+ * makes the labels re-render the moment the setting changes.
+ */
 function levelBarLabel(plain: string): string {
-    const hit = levelBarHtml.get(plain);
+    const mode = heroMode.value;
+    const key = mode + '|' + plain;
+    const hit = levelBarHtml.get(key);
     if (hit !== undefined) return hit;
-    const html = renderOrdinal(plain, 'layer', false, 0);
-    if (levelBarHtml.size > 512) levelBarHtml.clear();
-    levelBarHtml.set(plain, html);
+    const html = renderOrdinal(plain, mode, false, 0);
+    if (levelBarHtml.size > 1024) levelBarHtml.clear();
+    levelBarHtml.set(key, html);
     return html;
 }
 
@@ -298,7 +181,6 @@ watch(
         const elapsed = clock.elapsedMs.value;
         levelBars.value = lngiLevels(elapsed).map((l) => ({
             key: l.ordinal,
-            html: levelBarLabel(l.ordinal),
             percent: l.percent,
             atMs: l.atMs,
             left: formatSpan(l.atMs - elapsed),
@@ -706,37 +588,51 @@ const isRelative = (atMs: number) =>
     !Number.isFinite(atMs) || Math.abs(START_MS + atMs) > 8.64e15;
 
 /**
- * The landmark's term as HTML, so the caret form the table is written in
- * (`(0)(1^(2))`) shows up as superscripts instead of literal `^` and `(…)`.
- * Zero is the empty matrix — the table stores it as an empty string — so it is
- * spelled out here. Entries that are not matrices (`LIMIT`) stay as text.
- */
-function termHtml(ordinal: string): string {
-    if (!ordinal) return ZERO_TEXT;
-    try {
-        // The table stores the walk's own spelling; the level reading is what
-        // BMS writers expect, and it is what the conversion produces.
-        return renderOrdinal(ordinal, 'layer', false, 0);
-    } catch {
-        return ordinal.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    }
-}
-
-const milestoneTerms = milestones.map((m) => termHtml(m.ordinal));
-
-/**
  * SHO arrives at a fixed moment; Auto switches structure there — Layer is the
  * compact form below it, Index stays readable above.
  */
 const SHO_MS =
     milestones.find((m) => m.ordinal === '(0)(1^(2))')?.atMs ?? Number.POSITIVE_INFINITY;
 
-/** The hero's structure: `auto` resolves to Layer before SHO, Index after. */
-const heroMode = computed<DisplayMode>(() => {
+/**
+ * The structure a moment is read in.
+ *
+ * Auto is the only mode that varies: it picks Layer below SHO and Index at or
+ * above it. Resolving it per moment, rather than once per view, is what keeps
+ * the hero, the level bars and the landmark table in agreement.
+ */
+function modeAt(atMs: number): DisplayMode {
     const setting = settings.defaultMode.value;
     if (setting !== 'auto') return setting;
-    return clock.elapsedMs.value < SHO_MS ? 'layer' : 'index';
-});
+    return atMs < SHO_MS ? 'layer' : 'index';
+}
+
+/** The hero's structure: the one the moment it shows is read in. */
+const heroMode = computed<DisplayMode>(() => modeAt(clock.elapsedMs.value));
+
+/**
+ * The landmark's term as HTML, so the caret form the table is written in
+ * (`(0)(1^(2))`) shows up as superscripts instead of literal `^` and `(…)`.
+ * Zero is the empty matrix — the table stores it as an empty string — so it is
+ * spelled out here. Entries that are not matrices (`LIMIT`) stay as text.
+ */
+function termHtml(ordinal: string, mode: DisplayMode): string {
+    if (!ordinal) return ZERO_TEXT;
+    try {
+        // The table stores the walk's own spelling; mode is how it is drawn.
+        return renderOrdinal(ordinal, mode, false, 0);
+    } catch {
+        return ordinal.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+}
+
+/**
+ * Each landmark in the structure its own moment is read in, so the whole card
+ * follows the setting instead of always showing the Layer form.
+ */
+const milestoneTerms = computed(() =>
+    milestones.map((m) => termHtml(m.ordinal, modeAt(m.atMs))),
+);
 
 /**
  * Whether the landmark is behind the walk.
@@ -772,7 +668,7 @@ const nextIndex = computed(() => {
 
 const shownIndex = computed(() => focused.value ?? nextIndex.value);
 const shown = computed(() => milestones[shownIndex.value] ?? null);
-const shownTerm = computed(() => milestoneTerms[shownIndex.value] ?? '');
+const shownTerm = computed(() => milestoneTerms.value[shownIndex.value] ?? '');
 const shownDate = computed(() =>
     shown.value ? formatMoment(START_MS + shown.value.atMs, settings.lang.value) : '',
 );
@@ -783,6 +679,15 @@ const shownDesc = computed(() => {
     if (!m) return '';
     return settings.lang.value === 'zh' ? (DESC_ZH[m.ordinal] ?? m.desc) : m.desc;
 });
+
+/**
+ * The landmark read in the weaker notations.
+ *
+ * The readings are baked into the milestone table by its generator — converting
+ * a long ordinal costs milliseconds, and doing it for every row at startup
+ * would be far worse than the table itself.
+ */
+const shownReadings = computed(() => shown.value?.readings ?? []);
 
 /** A signed distance in the chosen language: `3 years away` / `3 years ago`. */
 function away(deltaMs: number): string {
@@ -1000,7 +905,7 @@ const barRows = computed(() => {
         const ratio = Number.isFinite(span) && span > 0 ? (now - from) / span : 1;
         out.push({
             key: i,
-            term: milestoneTerms[i],
+            term: milestoneTerms.value[i],
             pct: Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 1,
             left: Number.isFinite(m.atMs)
                 ? formatDurationShort(m.atMs - now, settings.lang.value)
@@ -1157,7 +1062,9 @@ const browsePrompt = computed(
 );
 
 const browseTerm = computed(() =>
-    browse.value.state === 'found' ? termHtml(browse.value.ordinal) : '',
+    browse.value.state === 'found'
+        ? termHtml(browse.value.ordinal, modeAt(browse.value.atMs))
+        : '',
 );
 
 const browseAt = computed(() =>
@@ -1304,12 +1211,32 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
         <section class="hero">
             <div class="hero-label">
                 <span>{{ t('Current ordinal') }}</span>
-                <span>{{ heroModeLabel }}</span>
+                <span class="hero-label-end">
+                    <span>{{ heroModeLabel }}</span>
+                    <button class="ghost" @click="copyOrdinal('hero')">
+                        {{ copiedId === 'hero' ? t('Copied') : t('Copy') }}
+                    </button>
+                    <button
+                        v-if="settings.heroScale.value !== 1"
+                        class="ghost"
+                        :title="t('Back to the original size')"
+                        @click="settings.setHeroScale(1)"
+                    >
+                        1×
+                    </button>
+                </span>
             </div>
-            <div
+            <OrdinalBox
                 class="hero-ordinal"
-                :style="{ height: settings.heroHeight.value + 'px' }"
-                v-html="main.html"
+                :mode="heroMode"
+                :plain="step.ordinal"
+                :value="step.value"
+                :cols="maxColumns"
+                :started="started"
+                :height="settings.heroHeight.value"
+                :scale="settings.heroScale.value"
+                :style-key="styleKey"
+                @scale="settings.setHeroScale"
             />
             <div
                 class="resize-handle"
@@ -1370,7 +1297,7 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
                             :style="{ '--level-bar-fill': row.percent * 100 + '%', '--level-bar-hue': 200 + (levelBarPage * LEVEL_BAR_PAGE + i) * 7 }"
                         >
                             <div class="level-bar-fill" />
-                            <span class="level-bar-term" v-html="row.html" />
+                            <HtmlBlock class="level-bar-term" :html="levelBarLabel(row.key)" />
                             <span class="level-bar-meta">
                                 {{ (row.percent * 100).toFixed(2) }}% · {{ row.left }}
                             </span>
@@ -1525,7 +1452,7 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
             </div>
             <template v-if="!settings.collapsedCards.value.includes('milestones')">
             <div v-if="shown" class="milestone-next">
-                <div class="milestone-term" v-html="shownTerm" />
+                <HtmlBlock class="milestone-term" :html="shownTerm" />
                 <div class="milestone-side">
                     <span v-if="shown.title" class="milestone-title">{{ shown.title }}</span>
                     <span
@@ -1547,7 +1474,17 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
                     {{ t('jump to 10 real seconds before this landmark') }}
                 </button>
             </div>
-            <p v-if="shownDesc" class="milestone-desc" v-html="shownDesc" />
+            <HtmlBlock v-if="shownDesc" class="milestone-desc" :html="shownDesc" />
+            <div v-if="shownReadings.length" class="milestone-translations">
+                <span
+                    v-for="reading in shownReadings"
+                    :key="reading.label"
+                    class="milestone-translation"
+                >
+                    <span class="milestone-notation">{{ reading.label }}</span>
+                    <HtmlBlock :html="readingHtml(reading)" />
+                </span>
+            </div>
             <div class="bar"><div class="fill" :style="{ width: shownProgress * 100 + '%' }" /></div>
             <div class="milestone-foot">
                 <template v-if="focused === null && !nextMilestone">
@@ -1582,7 +1519,7 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
                     :style="{ '--hue': row.hue }"
                 >
                     <span class="mbar-fill" :style="{ width: row.pct * 100 + '%' }" />
-                    <span class="mbar-term" v-html="row.term" />
+                    <HtmlBlock class="mbar-term" :html="row.term" />
                     <span class="mbar-meta">{{ Math.round(row.pct * 100) }}% · {{ row.left }}</span>
                 </div>
             </div>
@@ -1603,8 +1540,18 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
                 >
                     <span class="milestone-index">{{ index + 1 }}</span>
                     <span class="milestone-row-term">
-                        <span v-html="milestoneTerms[index]" />
+                        <HtmlBlock :html="milestoneTerms[index]" />
                         <span v-if="m.title" class="milestone-row-title">{{ m.title }}</span>
+                    </span>
+                    <span v-if="m.readings.length" class="milestone-row-readings">
+                        <span
+                            v-for="reading in m.readings"
+                            :key="reading.label"
+                            class="milestone-reading"
+                        >
+                            <span class="milestone-notation">{{ reading.label }}</span>
+                            <HtmlBlock :html="readingHtml(reading)" />
+                        </span>
                     </span>
                     <span
                         class="milestone-row-date"
@@ -1796,13 +1743,31 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
                                 </li>
                             </ul>
                         </div>
+                        <button class="ghost" @click="copyOrdinal(panel.id)">
+                            {{ copiedId === panel.id ? t('Copied') : t('Copy') }}
+                        </button>
+                        <button
+                            v-if="panel.scale !== 1"
+                            class="ghost"
+                            :title="t('Back to the original size')"
+                            @click="settings.setPanelScale(panel.id, 1)"
+                        >
+                            1×
+                        </button>
                         <button class="ghost" @click="settings.removePanel(panel.id)">{{ t('Remove') }}</button>
                     </div>
-                    <div
+                    <OrdinalBox
                         v-if="!panel.collapsed"
                         class="panel-body"
-                        :style="{ height: panel.height + 'px' }"
-                        v-html="htmlByMode[panel.mode]"
+                        :mode="panel.mode"
+                        :plain="step.ordinal"
+                        :value="step.value"
+                        :cols="maxColumns"
+                        :started="started"
+                        :height="panel.height"
+                        :scale="panel.scale"
+                        :style-key="styleKey"
+                        @scale="settings.setPanelScale(panel.id, $event)"
                     />
                     <div
                         v-if="!panel.collapsed"

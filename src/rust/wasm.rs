@@ -12,6 +12,7 @@ use wasm_bindgen::prelude::*;
 use super::bocf;
 use super::convert;
 use super::display::{display_marked_parts, display_parts};
+use super::hub;
 use super::lngi::{get_time, get_time_inv, Lngi, START_MS};
 use super::notation::Btbm;
 use super::types::{DisplayType, Expr};
@@ -181,13 +182,17 @@ pub fn bocf_latex(plain: &str) -> Option<String> {
 ///
 /// The caller prints `lower < term < upper`, with the term in BTBMS: past the
 /// converter's reach the exact value is unknown, but its position is not.
+///
+/// `value` is the curve value the ordinal was produced from. The table is
+/// indexed by it, so the lookup is a binary search over numbers; `plain` is
+/// only needed to tell a pinned point from the interval above it.
 #[wasm_bindgen]
-pub fn bocf_bounds(plain: &str) -> Result<JsValue, JsValue> {
+pub fn bocf_bounds(value: f64, plain: &str) -> Result<JsValue, JsValue> {
     let n = Btbm::new();
     let Ok(e) = n.from_display(plain) else {
         return Ok(JsValue::NULL);
     };
-    match bocf::bocf_bounds(&n, &e) {
+    match bocf::bocf_bounds(value, &n, &e) {
         Some((lower, upper)) => serde_wasm_bindgen::to_value(&[lower, upper])
             .map_err(|e| JsValue::from_str(&e.to_string())),
         None => Ok(JsValue::NULL),
@@ -216,20 +221,22 @@ pub fn zero_y(plain: &str) -> Option<String> {
     convert::zero_y(&n, &e)
 }
 
-/// The ordinal as triangular BMS ("DBMS"), e.g. `(0)(1,1)(2,2,2)`.
+/// The ordinal as DBMS, e.g. `()(,1)(,2,1)`.
 ///
-/// `None` under the same condition as [`zero_y`].
+/// Read off the ω-Y mountain, so it is complete in ω-Y; the range it inherits
+/// is the BTBMS↔ω-Y one: `None` at or above `(0)(1^(2,1))`.
 #[wasm_bindgen]
-pub fn dbms(plain: &str) -> Option<String> {
+pub fn dbms(plain: &str, max_cols: u32) -> Option<String> {
     let n = Btbm::new();
     let e = n.from_display(plain).ok()?;
-    convert::triangular(&n, &e)
+    convert::dbms(&n, &e, cap(max_cols))
 }
 
-/// The ordinal as a 1-Y / ω-Y sequence, e.g. `1,2,4,8`.
+/// The ordinal as a 1-Y sequence, e.g. `1,2,4,8`.
 ///
-/// `None` under the same condition as [`zero_y`] — from SHO up neither
-/// notation can be reached from BTBMS.
+/// 1-Y and ω-Y are different systems that agree up to the limit of
+/// `1,3,9,27,81,243,729,…` (proved by two embeddings, one each way);
+/// `None` from SHO up, where neither can be reached from BTBMS.
 #[wasm_bindgen]
 pub fn one_y(plain: &str) -> Option<String> {
     let n = Btbm::new();
@@ -246,6 +253,65 @@ pub fn vulcaniz(plain: &str) -> Option<String> {
     let n = Btbm::new();
     let e = n.from_display(plain).ok()?;
     convert::vulcaniz(&n, &e)
+}
+
+/// The ordinal as TBMS, e.g. `(0)(1^(0)(1))` for `(0)(1^(2))`.
+///
+/// `max_cols` caps the width the way [`parse`] does (`0` = no cap): the
+/// translation is linear in the column count, but the DOM is not.
+#[wasm_bindgen]
+pub fn tbms(plain: &str, max_cols: u32) -> Option<String> {
+    let n = Btbm::new();
+    let e = n.from_display(plain).ok()?;
+    convert::tbms(&n, &e, cap(max_cols))
+}
+
+/// TBMS, but every exponent BOCF can name is written in BOCF.
+///
+/// The whole term goes through BOCF below `(0)(1,1,1)`; past it only the
+/// exponents do, so a height that TBMS would expand into rows can still be
+/// named `psi(Omega)` or `w^…`. `latex` asks for the KaTeX form, where those
+/// become `\psi(\Omega)` and `\omega^{…}`.
+#[wasm_bindgen]
+pub fn mixed_tbms(plain: &str, max_cols: u32, latex: bool) -> Option<String> {
+    let n = Btbm::new();
+    let e = n.from_display(plain).ok()?;
+    convert::mixed_tbms(&n, &e, cap(max_cols), latex)
+}
+
+/// The ordinal as ωMN, e.g. `()(,,1)` for `(0)(1^(2))`.
+///
+/// Below `(0)(1^(2))(2)` the whole term is converted; above it only the first
+/// 35 columns are, silently, which keeps the cost inside a frame however wide
+/// the term gets. ω-Y reads the same prefix.
+///
+/// `None` at or above `(0)(1^(2,1))`, and for the few terms outside the
+/// converter's domain (heights that are not sealed, and non-canonical
+/// concatenations), where the caller falls back to the BTBMS form.
+#[wasm_bindgen]
+pub fn omn(plain: &str, max_cols: u32) -> Option<String> {
+    let n = Btbm::new();
+    let e = n.from_display(plain).ok()?;
+    hub::omn(&n, &e, cap(max_cols))
+}
+
+/// The ordinal as an ω-Y sequence, e.g. `1,3,4,2,5,8,9,12`.
+///
+/// Below SHO this is the old 1-Y pass, which agrees with ω-Y there and is much
+/// cheaper; above it the exact converter runs through the ωMN mountain, over
+/// the same range as [`omn`]. That range ends at `1,3,4,2,5,8,10`, which is
+/// before `1,4` — the point where the mountain reading itself stops being
+/// trustworthy.
+#[wasm_bindgen]
+pub fn omega_y(plain: &str, max_cols: u32) -> Option<String> {
+    let n = Btbm::new();
+    let e = n.from_display(plain).ok()?;
+    convert::omega_y(&n, &e, cap(max_cols))
+}
+
+/// `max_cols` as the core wants it: `None` for "no cap".
+fn cap(max_cols: u32) -> Option<usize> {
+    (max_cols > 0).then_some(max_cols as usize)
 }
 
 /// One fundamental-sequence term of an ordinal, as plain text.

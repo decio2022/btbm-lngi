@@ -1,6 +1,6 @@
 /**
  * Tiny translation table: English is the source string, Chinese is looked up by
- * it. Notation names (BOCF, Veblen, 0-Y, DBMS, 1-Y/ω-Y, BTBMS) are the same in
+ * it. Notation names (BOCF, Veblen, 0-Y, DBMS, ω-Y, BTBMS) are the same in
  * both languages and are not listed here.
  */
 export type Lang = 'en' | 'zh';
@@ -91,6 +91,9 @@ const ZH: Record<string, string> = {
     Collapse: '折叠',
     'Drag to resize': '拖动调整大小',
     Remove: '移除',
+    Copy: '复制',
+    Copied: '已复制',
+    'Back to the original size': '回到原始大小',
     // settings
     'Font family': '字体',
     'Font size': '字号',
