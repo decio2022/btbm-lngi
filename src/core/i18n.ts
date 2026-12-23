@@ -20,6 +20,12 @@ const ZH: Record<string, string> = {
     'until start': '后开始',
     // set time
     'Set time': '设置时间',
+    mode: '模式',
+    'set time': '设置时间',
+    'your set time:': '你设置的时间：',
+    'Follow the real clock. Your set time is kept and keeps running.':
+        '跟随真实时钟。你设置的时间会保留并继续运行。',
+    'Show the time you set': '显示你设置的时间',
     'set a moment, past or future': '设定某一时刻，过去或未来',
     'distance from now, into the': '与现在的距离，方向',
     past: '过去',

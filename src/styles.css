@@ -643,7 +643,7 @@ a.ghost {
     color: var(--accent);
 }
 
-/* Which side of now the reels below measure. */
+/* A labelled row of either/or chips: live or set time, past or future. */
 .rewind-side {
     display: flex;
     flex-wrap: wrap;
@@ -651,6 +651,12 @@ a.ghost {
     gap: 6px;
     font-size: 0.78rem;
     color: var(--muted);
+}
+
+/* Where the set time has got to while live mode is showing the live moment. */
+.rewind-held {
+    margin-left: 4px;
+    font-variant-numeric: tabular-nums;
 }
 
 .rewind-reels {

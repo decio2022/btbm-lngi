@@ -19,6 +19,7 @@ import {
 } from './core/wasm';
 import {
     PRE_START_MS,
+    SPEED_MAX,
     formatDuration,
     formatDurationShort,
     formatMoment,
@@ -33,7 +34,7 @@ const isDev = import.meta.env.DEV;
 
 // Running fast from the past stops on arrival at the live moment; the
 // developer build runs straight through it.
-const clock = useClock({ stopAtLive: !isDev });
+const clock = useClock({ stopAtLive: !isDev, persist: true });
 const settings = useSettings();
 
 const started = computed(() => clock.elapsedMs.value >= 0);
@@ -318,6 +319,18 @@ function onReel(index: number, event: Event) {
 const rewinding = computed(() => clock.rewindMs.value > 0);
 
 /**
+ * In live mode the set time is off screen but still running; say where it has
+ * got to, so that leaving live mode is not a leap in the dark.
+ */
+const heldText = computed(() => {
+    const mine = clock.heldTime.value;
+    if (!mine) return '';
+    const lang = settings.lang.value;
+    const speed = mine.speed === 1 ? '' : ` · ${speedNumber(mine.speed)}×`;
+    return `${t('your set time:')} ${formatMoment(START_MS + mine.elapsedMs, lang)}${speed}`;
+});
+
+/**
  * The jump field is a plain text input — a native `datetime-local` brings the
  * browser's own widget and look, which does not match the rest of the card.
  * The stamp is `YYYY-MM-DD HH:mm:ss` in local time.
@@ -434,9 +447,10 @@ function onJumpCommit() {
  * on, so the track is split into four: a hair of linear core so `0×` stays
  * reachable, then three logarithmic runs. `0.01×…2×` gets the widest, since
  * that is the range slow motion and gentle rewind live in.
+ *
+ * These are the slider units per segment, and the speed at the end of each;
+ * the far end of the last one is the clock's own `SPEED_MAX`.
  */
-const SPEED_MAX = 1e8;
-/** Slider units per segment, and the speed at the end of each. */
 const SPEED_CORE = 0.3;
 const SPEED_CORE_MAX = 0.01;
 const SPEED_BAND = 3;
@@ -1328,6 +1342,26 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
                 <span class="rewind-value">{{ rewindText }}</span>
             </div>
             <template v-if="!settings.collapsedCards.value.includes('rewind')">
+            <div class="rewind-side">
+                <span>{{ t('mode') }}</span>
+                <button
+                    class="ghost chip"
+                    :class="{ on: clock.liveMode.value }"
+                    :title="t('Follow the real clock. Your set time is kept and keeps running.')"
+                    @click="clock.setLiveMode(true)"
+                >
+                    {{ t('live') }}
+                </button>
+                <button
+                    class="ghost chip"
+                    :class="{ on: !clock.liveMode.value }"
+                    :title="t('Show the time you set')"
+                    @click="clock.setLiveMode(false)"
+                >
+                    {{ t('set time') }}
+                </button>
+                <span v-if="heldText" class="rewind-held">{{ heldText }}</span>
+            </div>
             <div class="rewind-jump">
                 <input
                     type="text"
