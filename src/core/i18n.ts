@@ -8,6 +8,7 @@ export type Lang = 'en' | 'zh';
 const ZH: Record<string, string> = {
     // status
     live: '实时',
+    paused: '已暂停',
     ahead: '超前',
     reviewing: '回溯中',
     // top bar
@@ -51,6 +52,10 @@ const ZH: Record<string, string> = {
     'offset (s)': '偏移（秒）',
     '0× freezes time; negative runs it backwards': '0× 冻结时间，负数为时间倒流',
     'Type a speed, e.g. 2.5 or -3': '输入速度，如 2.5 或 -3',
+    Pause: '暂停',
+    Resume: '继续',
+    'Stop the clock; the speed is kept': '停止时钟；速度保持不变',
+    'Resume at the speed shown': '以所示速度继续',
     // milestones
     Milestones: '里程碑',
     'Back to where the walk is': '回到行进位置',

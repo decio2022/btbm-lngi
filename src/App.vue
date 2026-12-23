@@ -327,7 +327,8 @@ const heldText = computed(() => {
     if (!mine) return '';
     const lang = settings.lang.value;
     const speed = mine.speed === 1 ? '' : ` · ${speedNumber(mine.speed)}×`;
-    return `${t('your set time:')} ${formatMoment(START_MS + mine.elapsedMs, lang)}${speed}`;
+    const paused = mine.paused ? ` · ${t('paused')}` : '';
+    return `${t('your set time:')} ${formatMoment(START_MS + mine.elapsedMs, lang)}${speed}${paused}`;
 });
 
 /**
@@ -568,7 +569,7 @@ watch(clock.elapsedMs, () => {
 });
 
 /** Where the set time sits relative to now: `3 days ago`, `1 year ahead`, `live`. */
-const rewindText = computed(() => {
+const whereText = computed(() => {
     const lang = settings.lang.value;
     // A landmark jump can land aeons out, where spelled-out years stop being
     // readable.
@@ -577,6 +578,16 @@ const rewindText = computed(() => {
     if (rewinding.value) return `${span(clock.rewindMs.value)} ${t('ago')}`;
     const ahead = clock.aheadMs.value;
     return ahead > 0 ? `${span(ahead)} ${t('ahead')}` : t('live');
+});
+
+/**
+ * The same, for the card's heading. A paused clock says so as well — it slips
+ * into the past at exactly the pace the number is counting, which is otherwise
+ * a puzzling thing to watch.
+ */
+const rewindText = computed(() => {
+    const where = whereText.value;
+    return clock.paused.value ? `${where} · ${t('paused')}` : where;
 });
 
 
@@ -1213,7 +1224,15 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
             <div class="brand">
                 <h1>BTBMS LNGI</h1>
                 <span class="tag" :class="{ past: !clock.atLive.value }">{{
-                    t(rewinding ? 'reviewing' : clock.aheadMs.value > 0 ? 'ahead' : 'live')
+                    t(
+                        clock.paused.value
+                            ? 'paused'
+                            : rewinding
+                              ? 'reviewing'
+                              : clock.aheadMs.value > 0
+                                ? 'ahead'
+                                : 'live',
+                    )
                 }}</span>
             </div>
             <div class="top-actions">
@@ -1426,6 +1445,16 @@ function startResizeWidth(panel: { width: number }, e: PointerEvent) {
                 <span>{{ t('Each slider is one digit; pick the granularities you want above.') }}</span>
             </div>
             <div class="rewind-speed" :title="t('0× freezes time; negative runs it backwards')">
+                <button
+                    class="ghost pause"
+                    :class="{ on: clock.paused.value }"
+                    :aria-pressed="clock.paused.value"
+                    :title="t(clock.paused.value ? 'Resume at the speed shown' : 'Stop the clock; the speed is kept')"
+                    @click="clock.paused.value = !clock.paused.value"
+                >
+                    <span class="pause-icon" :class="{ play: clock.paused.value }" aria-hidden="true" />
+                    {{ t(clock.paused.value ? 'Resume' : 'Pause') }}
+                </button>
                 <span>{{ t('speed') }}</span>
                 <input
                     type="range"
