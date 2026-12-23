@@ -30,7 +30,8 @@ walk climbs through `(0)`, `(0)(1)`, `(0)(1)(1)`, … and the display keeps up a
   shows how far the walk will have got by then. The odometer-style sliders set
   the same thing as a distance from now, into the past or the future. A signed
   speed slider freezes time at 0×, runs it backwards below that, and speeds it
-  up to 10⁸×. The set time and the speed survive a reload: come back later and
+  up to 10⁸×, and a pause button stops the clock without losing the speed. The
+  set time and the speed survive a reload: come back later and
   the clock has simply kept running from where you put it. A **live / set time**
   switch flips between the real clock and the time you set without losing the
   latter.

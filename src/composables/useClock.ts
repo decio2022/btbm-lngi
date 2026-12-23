@@ -27,6 +27,8 @@ const STORAGE_KEY = 'btbm_lngi_clock_v1';
  */
 interface ClockState {
     speed: number;
+    /** Stopped, with `speed` kept for when it runs again. */
+    paused: boolean;
     /** Signed distance from the live position at `savedAt`. */
     offsetMs: number;
     /** Wall-clock time of the reading, to account for the time since. */
@@ -47,7 +49,7 @@ function loadClock(): SavedClock | null {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return null;
         const data = JSON.parse(raw) as Partial<SavedClock> | null;
-        const { speed, offsetMs, savedAt, live } = data ?? {};
+        const { speed, offsetMs, savedAt, live, paused } = data ?? {};
         // JSON turns anything non-finite into `null`; a state that does not
         // read back whole is not worth guessing at.
         if (
@@ -65,6 +67,8 @@ function loadClock(): SavedClock | null {
         // time somebody set and expects to find again.
         return {
             speed,
+            // Records from before there was a pause have no such field.
+            paused: paused === true,
             offsetMs,
             savedAt,
             live: typeof live === 'boolean' ? live : offsetMs === 0 && speed === 1,
@@ -119,14 +123,21 @@ const SAVE_INTERVAL = 1000;
  *
  * Live mode shows the live moment at 1× and puts the set time aside rather
  * than throwing it away: leaving live mode brings it back, carried forward
- * the same way. Setting anything while in live mode — a date, a speed —
- * leaves it of its own accord, starting from the live moment.
+ * the same way. Setting anything while in live mode — a date, a speed, a
+ * pause — leaves it of its own accord, starting from the live moment.
+ *
+ * `paused` stops the clock without touching `timeSpeed`: the walk stands
+ * still exactly as it does at 0×, and resuming picks the speed up again.
  */
 export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = {}) {
     const stopAtLive = options.stopAtLive ?? false;
     const persist = options.persist ?? false;
     const virtualElapsed = ref(Date.now() - START_MS);
     const timeSpeed = ref(1);
+    /** Stopped: the clock runs at 0× whatever `timeSpeed` says. */
+    const paused = ref(false);
+    /** The speed the clock is actually running at. */
+    const rate = () => (paused.value ? 0 : timeSpeed.value);
     const timeOffsetMs = ref(0);
     /**
      * How far virtual time has run ahead of the wall clock. Running the clock
@@ -141,38 +152,51 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
      */
     const liveMode = ref(true);
     /** The set time, put aside while live mode is on; `null` outside it. */
-    const held = shallowRef<ClockState | null>({ speed: 1, offsetMs: 0, savedAt: Date.now() });
+    const held = shallowRef<ClockState | null>({
+        speed: 1,
+        paused: false,
+        offsetMs: 0,
+        savedAt: Date.now(),
+    });
 
     /**
      * Bring a reading of the clock forward to now.
      *
      * The time since is one long step of the integration in `tick`: the clock
-     * is taken to have run at its speed the whole while. A wall clock that was
-     * set back in the meantime counts as no time at all.
+     * is taken to have run at its speed the whole while — or to have stood
+     * still, if it was paused. A wall clock that was set back in the meantime
+     * counts as no time at all.
      */
-    function carry(state: ClockState): { speed: number; offsetMs: number } {
+    function carry(state: ClockState): { speed: number; paused: boolean; offsetMs: number } {
         const now = Date.now();
         const since = Math.max(0, now - state.savedAt);
         let speed = Math.sign(state.speed) * Math.min(SPEED_MAX, Math.abs(state.speed));
-        let offset = state.offsetMs + since * (speed - 1);
-        if (stopAtLive && speed > 1 && state.offsetMs < 0 && offset >= 0) {
+        const running = state.paused ? 0 : speed;
+        let offset = state.offsetMs + since * (running - 1);
+        if (stopAtLive && running > 1 && state.offsetMs < 0 && offset >= 0) {
             // It caught up with live in the meantime, and stopped there.
             speed = 1;
             offset = 0;
         }
         const earliest = -(Math.max(0, now - START_MS) + PRE_START_MS);
-        return { speed, offsetMs: Math.max(offset, earliest) };
+        return { speed, paused: state.paused, offsetMs: Math.max(offset, earliest) };
     }
 
     const saved = persist ? loadClock() : null;
     if (saved) {
         liveMode.value = saved.live;
         if (saved.live) {
-            held.value = { speed: saved.speed, offsetMs: saved.offsetMs, savedAt: saved.savedAt };
+            held.value = {
+                speed: saved.speed,
+                paused: saved.paused,
+                offsetMs: saved.offsetMs,
+                savedAt: saved.savedAt,
+            };
         } else {
             held.value = null;
             const now = carry(saved);
             timeSpeed.value = now.speed;
+            paused.value = now.paused;
             timeOffsetMs.value = now.offsetMs;
         }
     }
@@ -192,6 +216,7 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
         const offset = timeOffsetMs.value + driftMs.value;
         return {
             speed: timeSpeed.value,
+            paused: paused.value,
             offsetMs: Math.abs(offset) < 1 ? 0 : offset,
             savedAt: Date.now(),
         };
@@ -206,12 +231,12 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
     const tick = (now: number) => {
         const dt = now - last;
         last = now;
-        if (timeSpeed.value === 1) {
+        const speed = rate();
+        if (speed === 1) {
             // Normal speed: the wall clock is the source of truth, so nothing
             // is accumulated and a gap (background tab, sleep) closes at once.
             virtualElapsed.value = Date.now() - START_MS + driftMs.value;
         } else {
-            const speed = timeSpeed.value;
             const before = timeOffsetMs.value + driftMs.value;
             virtualElapsed.value += dt * speed;
             driftMs.value += dt * (speed - 1);
@@ -237,7 +262,7 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
         // once a second is close enough, since what is stored is carried
         // forward at the same speed when it is read back.
         sinceSave += dt;
-        if (timeSpeed.value !== 1 && sinceSave >= SAVE_INTERVAL) {
+        if (speed !== 1 && sinceSave >= SAVE_INTERVAL) {
             sinceSave = 0;
             save();
         }
@@ -247,11 +272,11 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
     onUnmounted(() => cancelAnimationFrame(raf));
 
     // Every deliberate change — a typed date, a dragged reel, a new speed, a
-    // reset — lands in one of the first two.
-    watch([timeSpeed, timeOffsetMs, liveMode], () => {
+    // pause, a reset — lands in one of these.
+    watch([timeSpeed, timeOffsetMs, liveMode, paused], () => {
         // Live mode is the live moment at 1×. A clock that has been moved off
         // that is a set time again, and the one put aside gives way to it.
-        const onLive = timeSpeed.value === 1 && Math.abs(timeOffsetMs.value + driftMs.value) < 1;
+        const onLive = rate() === 1 && Math.abs(timeOffsetMs.value + driftMs.value) < 1;
         if (liveMode.value && !onLive) {
             liveMode.value = false;
             held.value = null;
@@ -334,6 +359,7 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
         if (on) {
             held.value = reading();
             timeSpeed.value = 1;
+            paused.value = false;
             goLive();
             liveMode.value = true;
         } else {
@@ -342,6 +368,7 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
             liveMode.value = false;
             if (mine) {
                 timeSpeed.value = mine.speed;
+                paused.value = mine.paused;
                 setOffset(mine.offsetMs);
             }
         }
@@ -349,15 +376,16 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
 
     /**
      * The set time waiting behind live mode, carried forward to now: its
-     * moment (ms since the start) and its speed. `null` outside live mode, and
-     * when the set time is nothing but the live moment itself.
+     * moment (ms since the start), its speed, and whether it is paused. `null`
+     * outside live mode, and when the set time is nothing but the live moment
+     * itself.
      */
     const heldTime = computed(() => {
         if (!liveMode.value || !held.value) return null;
         const mine = carry(held.value);
-        if (mine.speed === 1 && Math.abs(mine.offsetMs) < 1) return null;
+        if (mine.speed === 1 && !mine.paused && Math.abs(mine.offsetMs) < 1) return null;
         // Reading `liveMs` is also what makes this follow the clock.
-        return { elapsedMs: liveMs.value + mine.offsetMs, speed: mine.speed };
+        return { elapsedMs: liveMs.value + mine.offsetMs, speed: mine.speed, paused: mine.paused };
     });
 
     function reset() {
@@ -365,6 +393,7 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
         timeOffsetMs.value = 0;
         driftMs.value = 0;
         timeSpeed.value = 1;
+        paused.value = false;
         liveMode.value = true;
         held.value = reading();
     }
@@ -373,6 +402,7 @@ export function useClock(options: { stopAtLive?: boolean; persist?: boolean } = 
         elapsedMs,
         tps,
         timeSpeed,
+        paused,
         timeOffsetMs,
         liveMs,
         maxRewindMs,
